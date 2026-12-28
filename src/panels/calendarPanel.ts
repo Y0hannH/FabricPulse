@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
+import { withDistinctNames } from '../models/tenants';
 import type {
   CalendarItem,
   CalendarState,
@@ -754,7 +755,7 @@ export class CalendarPanel {
     }
 
     return {
-      tenants: this.tenants,
+      tenants: withDistinctNames(this.tenants),
       currentTenantId: this.currentTenantId,
       workspaces: this.workspaces,
       selectedWorkspaceId: this.selectedWorkspaceId,

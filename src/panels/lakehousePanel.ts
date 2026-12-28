@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
+import { withDistinctNames } from '../models/tenants';
 import type {
   BulkMaintenanceProgress,
   ExtToLakehouseMsg,
@@ -981,7 +982,7 @@ export class LakehousePanel {
 
   private postState(): void {
     const state: LakehouseState = {
-      tenants: this.tenants,
+      tenants: withDistinctNames(this.tenants),
       currentTenantId: this.currentTenantId,
       workspaces: this.workspaces,
       lakehouses: this.lakehouses,
