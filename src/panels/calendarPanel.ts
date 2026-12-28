@@ -189,12 +189,17 @@ export class CalendarPanel {
 
   // ─── Public ─────────────────────────────────────────────────────────────────
 
-  public reloadTenants(): void {
+  /** Returns true when the tenant on screen was removed and another one (or none)
+   *  took its place: the caller then has to refresh. */
+  public reloadTenants(): boolean {
     this.tenants = this.context.globalState.get<Tenant[]>('fabricPulse.tenants', []);
-    if (this.tenants.length > 0 && !this.currentTenantId) {
-      this.currentTenantId = this.tenants[0].id;
+    const removed =
+      !!this.currentTenantId && !this.tenants.some((t) => t.id === this.currentTenantId);
+    if (removed || !this.currentTenantId) {
+      this.showTenant(this.tenants[0]?.id ?? '');
     }
     this.postState();
+    return removed;
   }
 
   /** Redraws from the local database — after the history was cleared, say. */
@@ -274,6 +279,23 @@ export class CalendarPanel {
     this.refreshSeq++;
     this.isLoading = false;
     this.progress = undefined;
+  }
+
+  /** Drops everything belonging to the tenant on screen. */
+  private showTenant(tenantId: string): void {
+    this.abandonRefresh();
+    this.currentTenantId = tenantId;
+    this.authState = undefined; // auth state is per-tenant
+    this.workspaces = [];
+    this.workspacesLive = false;
+    this.selectedWorkspaceId = '';
+    this.catalog.clear();
+    this.schedulesById.clear();
+    this.scheduleFetchedAt.clear();
+    this.fetchedAt.clear();
+    this.historyLoaded.clear();
+    this.listedKey = '';
+    this.favoritesDefaultApplied = false;
   }
 
   // ─── Catalog ────────────────────────────────────────────────────────────────
@@ -363,6 +385,7 @@ export class CalendarPanel {
         ws.id,
         ws.displayName,
       );
+      if (!isCurrent()) return;
       // An empty listing is far more often a swallowed error than an emptied
       // workspace — don't wipe what the cache knows about it.
       if (items.length > 0) {
@@ -611,19 +634,7 @@ export class CalendarPanel {
         break;
 
       case 'selectTenant':
-        this.abandonRefresh();
-        this.currentTenantId = msg.tenantId;
-        this.authState = undefined; // auth state is per-tenant
-        this.workspaces = [];
-        this.workspacesLive = false;
-        this.selectedWorkspaceId = '';
-        this.catalog.clear();
-        this.schedulesById.clear();
-        this.scheduleFetchedAt.clear();
-        this.fetchedAt.clear();
-        this.historyLoaded.clear();
-        this.listedKey = '';
-        this.favoritesDefaultApplied = false;
+        this.showTenant(msg.tenantId);
         await this.refresh();
         break;
 

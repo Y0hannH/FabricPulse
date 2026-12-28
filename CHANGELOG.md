@@ -2,6 +2,14 @@
 
 All notable changes to the **FabricPulse** extension will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Remove a tenant**: `FabricPulse: Remove Tenant` (command palette or sidebar) removes a saved tenant after confirmation, which was not possible before. Its run history and favorites stay on the machine and come back if the tenant is added again
+
+### Fixed
+- **Switching tenant during a refresh**: the refresh still running for the previous tenant could write its results under the new one. It is now abandoned
+
 ## [1.13.0] - 2026-12-28
 
 ### Added

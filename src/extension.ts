@@ -169,6 +169,64 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
 
+    // fabricPulse.removeTenant ─────────────────────────────────────────────
+    vscode.commands.registerCommand('fabricPulse.removeTenant', async () => {
+      const configured = context.globalState.get<Tenant[]>('fabricPulse.tenants', []);
+      if (configured.length === 0) {
+        vscode.window.showInformationMessage('FabricPulse: No tenant to remove.');
+        return;
+      }
+
+      const picked = await vscode.window.showQuickPick(
+        configured.map((tenant) => ({ label: tenant.name, description: tenant.tenantId, tenant })),
+        { title: 'FabricPulse — Remove Tenant', placeHolder: 'Select the tenant to remove' },
+      );
+      if (!picked) return;
+      const { id, name, tenantId } = picked.tenant;
+
+      // A bulk run would keep asking for tokens of the tenant just removed.
+      if (LakehousePanel.currentPanel?.isMaintaining(id)) {
+        vscode.window.showWarningMessage(
+          `FabricPulse: bulk maintenance is running on tenant "${name}". Stop it or wait for it to finish, then remove the tenant.`,
+        );
+        return;
+      }
+
+      const answer = await vscode.window.showWarningMessage(
+        `Remove tenant "${name}" from FabricPulse?`,
+        { modal: true, detail: 'Its run history and favorites are kept on this machine.' },
+        'Remove Tenant',
+      );
+      if (answer !== 'Remove Tenant') return;
+
+      // Re-read: the list may have changed while the dialogs were open.
+      const remaining = context.globalState
+        .get<Tenant[]>('fabricPulse.tenants', [])
+        .filter((t) => t.id !== id);
+      await context.globalState.update('fabricPulse.tenants', remaining);
+      authService.clearCredential(tenantId);
+
+      // The daily report follows the first tenant of the list
+      if (remaining.length > 0) {
+        _alertService.scheduleDailyReport(remaining[0].tenantId);
+      } else {
+        _alertService.stopDailyReport();
+      }
+
+      vscode.window.showInformationMessage(`Tenant "${name}" removed from FabricPulse`);
+
+      // A panel that was showing the removed tenant moves to another one
+      if (DashboardPanel.currentPanel?.reloadTenants()) {
+        await DashboardPanel.currentPanel.refresh();
+      }
+      if (LakehousePanel.currentPanel?.reloadTenants()) {
+        await LakehousePanel.currentPanel.refresh();
+      }
+      if (CalendarPanel.currentPanel?.reloadTenants()) {
+        await CalendarPanel.currentPanel.refresh();
+      }
+    }),
+
     // fabricPulse.exportHistory ────────────────────────────────────────────
     vscode.commands.registerCommand('fabricPulse.exportHistory', async () => {
       vscode.window.showInformationMessage(
