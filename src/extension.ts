@@ -194,7 +194,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
       const answer = await vscode.window.showWarningMessage(
         `Remove tenant "${name}" from FabricPulse?`,
-        { modal: true, detail: 'Its run history and favorites are kept on this machine.' },
+        {
+          modal: true,
+          detail: `Tenant ID: ${tenantId}\n\nIts run history and favorites are kept on this machine.`,
+        },
         'Remove Tenant',
       );
       if (answer !== 'Remove Tenant') return;
