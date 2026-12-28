@@ -17,6 +17,7 @@ import type {
 import type { AlertService } from '../services/alertService';
 import type { AuthState } from '../services/authService';
 import type { FabricApiService } from '../services/fabricApi';
+import { fabricItemUrl, fabricRunUrl } from '../services/itemDispatch';
 import type { NotificationLog } from '../services/notificationLog';
 import type { ScheduleInfo } from '../services/scheduleService';
 import type { StorageService } from '../services/storageService';
@@ -1049,8 +1050,8 @@ export class DashboardPanel {
         // fall back to the pipeline editor for never-run pipelines.
         const runId = msg.runId && isUuid(msg.runId) ? msg.runId : undefined;
         const url = runId
-          ? `https://app.fabric.microsoft.com/workloads/data-pipeline/monitoring/workspaces/${msg.workspaceId}/pipelines/${msg.pipelineId}/${runId}?experience=power-bi`
-          : `https://app.fabric.microsoft.com/groups/${msg.workspaceId}/pipelines/${msg.pipelineId}?experience=data-pipeline`;
+          ? fabricRunUrl(msg.workspaceId, msg.pipelineId, runId)
+          : fabricItemUrl(msg.workspaceId, msg.pipelineId);
         await vscode.env.openExternal(vscode.Uri.parse(url));
         break;
       }

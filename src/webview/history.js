@@ -210,6 +210,11 @@ function renderRunsTable(/** @type {any[]} */ runs) {
     }
   }
 
+  // Only pipelines have a per-run page in the portal; say so for the other types.
+  const openTitle = (data?.pipeline.itemType ?? 'pipeline') === 'pipeline'
+    ? 'Open this run in Fabric'
+    : 'Open the item in Fabric (no direct link to this run)';
+
   dom.runsTbody.innerHTML = runs.map(r => {
     const day = r.startTime?.slice(0, 10) ?? '';
     const hasAnn = !!annByDate[day];
@@ -232,8 +237,17 @@ function renderRunsTable(/** @type {any[]} */ runs) {
       ${hasAnn ? '📝' : ''}
     </span>
   </td>
+  <td class="h-col-open">
+    <button class="action-btn" data-run-id="${esc(r.runId)}" title="${openTitle}" aria-label="${openTitle}">🔗</button>
+  </td>
 </tr>`;
   }).join('');
+
+  dom.runsTbody.querySelectorAll('[data-run-id]').forEach(el => {
+    el.addEventListener('click', () => {
+      post({ type: 'openRun', runId: /** @type {HTMLElement} */ (el).dataset.runId ?? '' });
+    });
+  });
 
   // Click annotation dots to open modal with that date pre-filled
   dom.runsTbody.querySelectorAll('.annotation-note').forEach(el => {

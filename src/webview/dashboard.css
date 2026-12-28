@@ -942,6 +942,7 @@ body.col-resizing * { cursor: col-resize !important; }
 .h-col-dur    { width: 80px; text-align: right; }
 .h-col-err    { }
 .h-col-note   { width: 28px; text-align: center; }
+.h-col-open   { width: 34px; text-align: center; }
 
 .annotation-note {
   font-size:  10px;

@@ -497,4 +497,5 @@ export type HistoryToExtMsg =
   | { type: 'setPeriod'; period: '7d' | '30d' | '90d' | 'all' }
   | { type: 'addAnnotation'; date: string; note: string }
   | { type: 'exportCsv' }
-  | { type: 'exportJson' };
+  | { type: 'exportJson' }
+  | { type: 'openRun'; runId: string };
