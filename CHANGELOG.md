@@ -2,7 +2,7 @@
 
 All notable changes to the **FabricPulse** extension will be documented in this file.
 
-## [Unreleased]
+## [1.14.1] - 2026-12-28
 
 ### Fixed
 - **Tenants sharing a name could not be told apart**: the tenant pickers of the dashboard, calendar and lakehouses now add the start of the tenant ID to identical names, and the *Remove Tenant* confirmation shows the full ID
