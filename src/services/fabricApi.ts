@@ -1,8 +1,11 @@
 import fetch from 'node-fetch';
 
 import type {
+  FabricItemInfo,
   Lakehouse,
+  LakehouseShortcut,
   LakehouseTable,
+  MirrorSource,
   Pipeline,
   PipelineRun,
   RunStatus,
@@ -88,6 +91,40 @@ function isSafeNextUrl(nextUrl: string, expectedBase: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Reads a shortcut's `target` object. Fabric names the sub-object after the
+ *  target type (oneLake, adlsGen2, amazonS3…) and each carries a different set of
+ *  fields, so anything that isn't OneLake is reduced to a type and a location. */
+function parseShortcutTarget(
+  target: ({ type?: string } & Record<string, unknown>) | undefined,
+): LakehouseShortcut['target'] | undefined {
+  if (!target?.type) return undefined;
+
+  const oneLake = target.oneLake as
+    { workspaceId?: string; itemId?: string; path?: string } | undefined;
+  if (target.type === 'OneLake') {
+    if (!oneLake?.workspaceId || !oneLake.itemId) return undefined;
+    return {
+      kind: 'oneLake',
+      workspaceId: oneLake.workspaceId,
+      itemId: oneLake.itemId,
+      path: oneLake.path ?? '',
+    };
+  }
+
+  const detail = Object.entries(target).find(
+    ([key, value]) => key !== 'type' && value && typeof value === 'object',
+  )?.[1] as
+    | { location?: string; bucket?: string; subpath?: string; environmentDomain?: string }
+    | undefined;
+  // `subpath` comes with or without a leading slash, and S3-compatible stores name
+  // the bucket apart from the endpoint.
+  const location = [detail?.location ?? detail?.environmentDomain, detail?.bucket, detail?.subpath]
+    .filter(Boolean)
+    .map((part) => part!.replace(/^\/+|\/+$/g, ''))
+    .join('/');
+  return { kind: 'external', type: target.type, location };
 }
 
 // ─── Response interfaces ─────────────────────────────────────────────────────
@@ -1099,6 +1136,135 @@ export class FabricApiService {
       : `${lakehouseId}/Tables/${encodeURIComponent(tableName)}`;
     const paths = await this.listOneLakePaths(tenantId, workspaceId, directory, true);
     return paths.reduce((sum, p) => sum + (p.isDirectory ? 0 : p.contentLength), 0);
+  }
+
+  // ─── Lineage API ────────────────────────────────────────────────────────────
+
+  /** Lists the OneLake shortcuts of an item (lakehouse, KQL database…).
+   *  GET /workspaces/{wsId}/items/{itemId}/shortcuts */
+  async getShortcuts(
+    tenantId: string,
+    workspaceId: string,
+    itemId: string,
+  ): Promise<LakehouseShortcut[]> {
+    assertUuids(workspaceId, itemId);
+    interface FabricShortcut {
+      name: string;
+      path: string;
+      target?: { type?: string } & Record<string, unknown>;
+    }
+    const raw = await this.listAll<FabricShortcut>(
+      tenantId,
+      `/workspaces/${workspaceId}/items/${itemId}/shortcuts`,
+    );
+
+    const shortcuts: LakehouseShortcut[] = [];
+    for (const s of raw) {
+      const target = parseShortcutTarget(s.target);
+      const path = (s.path ?? '').replace(/^\/+/, '');
+      if (target) shortcuts.push({ name: s.name, path, target });
+    }
+    return shortcuts;
+  }
+
+  /** Resolves an item id to its type and name; undefined when the signed-in user
+   *  cannot read it (403) or it no longer exists (404) — a shortcut can outlive
+   *  its target, and can point into a workspace the user has no role in. */
+  async getItem(
+    tenantId: string,
+    workspaceId: string,
+    itemId: string,
+  ): Promise<FabricItemInfo | undefined> {
+    assertUuids(workspaceId, itemId);
+    const path = `/workspaces/${workspaceId}/items/${itemId}`;
+    const response = await this.authedFetch(tenantId, FABRIC_SCOPE, `${BASE_URL}${path}`, path, {
+      json: true,
+    });
+    if (response.status === 403 || response.status === 404) return undefined;
+    if (!response.ok) throw new Error(`Fabric API error ${response.status} on ${path}`);
+
+    const item = (await response.json()) as {
+      id: string;
+      workspaceId?: string;
+      type: string;
+      displayName: string;
+    };
+    return {
+      id: item.id,
+      workspaceId: item.workspaceId ?? workspaceId,
+      type: item.type,
+      displayName: item.displayName,
+    };
+  }
+
+  /** Reads where a mirrored database replicates from. The item's properties don't
+   *  say — only its definition (mirroring.json) does, and Get Definition is a
+   *  long-running operation, so this is the most expensive call of the lineage.
+   *  Returns undefined when the definition is unreadable or has no source. */
+  async getMirroredDatabaseSource(
+    tenantId: string,
+    workspaceId: string,
+    mirrorId: string,
+  ): Promise<MirrorSource | undefined> {
+    assertUuids(workspaceId, mirrorId);
+    const definition = await this.postLongRunning<{
+      definition?: { parts?: { path?: string; payload?: string }[] };
+    }>(tenantId, `/workspaces/${workspaceId}/mirroredDatabases/${mirrorId}/getDefinition`);
+
+    const part = definition?.definition?.parts?.find((p) => p.path === 'mirroring.json');
+    if (!part?.payload) return undefined;
+
+    try {
+      const json = JSON.parse(Buffer.from(part.payload, 'base64').toString('utf-8')) as {
+        properties?: {
+          source?: { type?: string; typeProperties?: { database?: string } };
+        };
+      };
+      const source = json.properties?.source;
+      if (!source?.type) return undefined;
+      return { type: source.type, database: source.typeProperties?.database };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** POST that may answer 200 with the result or 202 with an operation to poll.
+   *  Gives up after LRO_MAX_WAIT_MS and returns undefined rather than hanging the
+   *  caller: lineage treats a missing result as "unknown", not as a failure. */
+  private async postLongRunning<T>(tenantId: string, path: string): Promise<T | undefined> {
+    const LRO_MAX_WAIT_MS = 45_000;
+    const response = await this.authedFetch(tenantId, FABRIC_SCOPE, `${BASE_URL}${path}`, path, {
+      method: 'POST',
+      json: true,
+    });
+    if (response.status === 200) return (await response.json()) as T;
+    if (response.status !== 202) {
+      throw new Error(`Fabric API error ${response.status} on ${path.split('?')[0]}`);
+    }
+
+    const location = response.headers.get('Location');
+    if (!location || !isSafeNextUrl(location, BASE_URL)) return undefined;
+
+    const deadline = Date.now() + LRO_MAX_WAIT_MS;
+    let waitMs = (parseInt(response.headers.get('Retry-After') ?? '', 10) || 2) * 1000;
+    while (Date.now() < deadline) {
+      await sleep(Math.min(waitMs, 10_000));
+      const poll = await this.authedFetch(tenantId, FABRIC_SCOPE, location, 'lro poll');
+      if (!poll.ok) return undefined;
+      const state = (await poll.json()) as { status?: string };
+      if (state.status === 'Succeeded') {
+        const result = await this.authedFetch(
+          tenantId,
+          FABRIC_SCOPE,
+          `${location}/result`,
+          'lro result',
+        );
+        return result.ok ? ((await result.json()) as T) : undefined;
+      }
+      if (state.status === 'Failed' || state.status === 'Cancelled') return undefined;
+      waitMs = (parseInt(poll.headers.get('Retry-After') ?? '', 10) || 2) * 1000;
+    }
+    return undefined;
   }
 
   /** Trigger table maintenance on a specific table.

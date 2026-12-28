@@ -14,6 +14,7 @@ import type {
   Workspace,
 } from '../models/types';
 import type { FabricApiService } from '../services/fabricApi';
+import { buildLineage, focusLineage } from '../services/lineageService';
 import type { NotificationLog } from '../services/notificationLog';
 import type { StorageService } from '../services/storageService';
 
@@ -82,6 +83,9 @@ export class LakehousePanel {
   /** Bulk maintenance in progress, per lakehouse. Held here rather than in the
    *  webview so reopening the Overview picks the progress back up. */
   private bulkRuns = new Map<string, BulkMaintenanceProgress>();
+  /** Id of the latest lineage load; an older one still running sees the id has
+   *  moved on and stops. */
+  private lineageRun = 0;
 
   // ─── Factory ────────────────────────────────────────────────────────────────
 
@@ -297,6 +301,11 @@ export class LakehousePanel {
         break;
       case 'cancelBulkMaintenance':
         if (!isUuid(msg.lakehouseId)) return fail('bad id');
+        break;
+      case 'loadLineage':
+        if (!isUuid(msg.lakehouseId) || !isUuid(msg.workspaceId)) return fail('bad id');
+        break;
+      case 'cancelLineage':
         break;
       case 'runBulkMaintenance':
         if (!isUuid(msg.lakehouseId) || !isUuid(msg.workspaceId)) return fail('bad id');
@@ -579,6 +588,60 @@ export class LakehousePanel {
         }
         break;
       }
+
+      case 'loadLineage':
+        // Not awaited: scanning every lakehouse's shortcuts can take a while.
+        void this.loadLineage(msg.lakehouseId, msg.workspaceId);
+        break;
+
+      case 'cancelLineage':
+        this.lineageRun++;
+        break;
+    }
+  }
+
+  // ─── Lineage ─────────────────────────────────────────────────────────────────
+
+  /** Builds the shortcut / mirroring lineage of one lakehouse. All the lakehouses
+   *  the panel lists are scanned, so the consumers of the lakehouse are found too
+   *  — which means the workspace filter bounds the downstream side. */
+  private async loadLineage(lakehouseId: string, workspaceId: string): Promise<void> {
+    const run = ++this.lineageRun;
+    const tenantId = this.currentTenantId;
+    const focus = this.lakehouses.find(
+      (l) => l.id === lakehouseId && l.workspaceId === workspaceId,
+    );
+    if (!focus) return;
+
+    const stale = () => this.disposed || run !== this.lineageRun;
+    try {
+      const graph = await buildLineage(
+        this.fabricApi,
+        tenantId,
+        this.lakehouses.map((l) => ({
+          workspaceId: l.workspaceId,
+          workspaceName: l.workspaceName,
+          id: l.id,
+          displayName: l.displayName,
+        })),
+        {
+          workspaceNames: new Map(this.workspaces.map((w) => [w.id.toLowerCase(), w.displayName])),
+          isCancelled: stale,
+          onProgress: (scanned) => {
+            if (!stale()) this.post({ type: 'lineageProgress', lakehouseId, scanned });
+          },
+        },
+      );
+      if (stale()) return;
+      const focusId = `${workspaceId.toLowerCase()}/${lakehouseId.toLowerCase()}`;
+      this.post({ type: 'lineageReady', lakehouseId, graph: focusLineage(graph, focusId) });
+    } catch (err: unknown) {
+      if (stale()) return;
+      this.post({
+        type: 'toast',
+        message: `Lineage failed: ${err instanceof Error ? err.message : String(err)}`,
+        level: 'error',
+      });
     }
   }
 

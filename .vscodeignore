@@ -28,3 +28,6 @@ node_modules/**
 # Misc
 **/.DS_Store
 *.vsix
+
+# Local captures, never needed at runtime
+screenshots/**
