@@ -48,6 +48,9 @@ let overviewBulk = /** @type {any} */ (null);
 let overviewMaintFilter = '';
 let overviewRenderScheduled = false;
 
+/** Lineage state for the open lineage modal (graph is null while scanning). */
+const lineage = { lhId: '', scanned: 0, graph: /** @type {any} */ (null), selectedEdge: -1, centered: false };
+
 /** User-resized height of the tables panel, kept across expand/collapse. */
 let tablesPanelHeight = '40vh';
 
@@ -133,6 +136,17 @@ window.addEventListener('message', (/** @type {MessageEvent} */ ev) => {
       scheduleOverviewRender();
       break;
     }
+    case 'lineageProgress':
+      if (msg.lakehouseId !== lineage.lhId || lineage.graph) break;
+      lineage.scanned = msg.scanned;
+      renderLineageModal();
+      break;
+    case 'lineageReady':
+      if (msg.lakehouseId !== lineage.lhId) break;
+      lineage.graph = msg.graph;
+      lineage.selectedEdge = -1;
+      renderLineageModal();
+      break;
     case 'bulkMaintenanceProgress':
       if (msg.progress.lakehouseId !== overviewLhId) break;
       overviewBulk = msg.progress;
@@ -302,6 +316,7 @@ function buildLakehouseRow(/** @type {any} */ lh) {
   <td class="col-actions-lh">
     <div class="actions" style="opacity:1;position:static">
       <button class="action-btn" data-action="overview" title="Lakehouse overview — top tables, sizes, health">📊</button>
+      <button class="action-btn" data-action="lineage" title="Lineage — shortcut and mirroring sources">🕸️</button>
       ${lh.isSchemaEnabled ? `<button class="action-btn" data-action="manual-maint" data-schema="${esc(lh.defaultSchema || 'dbo')}" title="Run maintenance (manual table name)">🔧</button>` : ''}
       ${connStr ? `<button class="action-btn" data-action="copy-conn" data-conn="${esc(connStr)}" title="Copy SQL connection string">📋</button>` : ''}
       <button class="action-btn" data-action="portal" title="Open in Fabric portal">🔗</button>
@@ -339,6 +354,10 @@ function handleLakehouseClick(/** @type {MouseEvent} */ e) {
 
     case 'overview':
       openOverviewModal(lhid, wsid);
+      break;
+
+    case 'lineage':
+      openLineageModal(lhid, wsid);
       break;
 
     case 'copy-conn':
@@ -761,6 +780,276 @@ dom.clearTablesFilter.addEventListener('click', () => {
   dom.clearTablesFilter.style.display = 'none';
   renderTablesPanel();
 });
+
+// ── Lineage modal ─────────────────────────────────────────────────────────────
+const LINEAGE_NODE = { w: 200, h: 46, gapX: 110, gapY: 16, pad: 20 };
+const LINEAGE_COLORS = {
+  lakehouse: '#4d9ce6', mirror: '#3fb6a8', item: '#b180d7', external: '#d19a66', source: '#98c379',
+};
+const LINEAGE_KIND_LABEL = {
+  lakehouse: 'Lakehouse', mirror: 'Mirrored database', item: 'Item', external: 'External storage', source: 'Mirror source',
+};
+
+function openLineageModal(/** @type {string} */ lhid, /** @type {string} */ wsid) {
+  const existing = document.getElementById('lineage-overlay');
+  if (existing) existing.remove();
+
+  const lh = state.lakehouses.find(l => l.id === lhid);
+  lineage.lhId = lhid;
+  lineage.scanned = 0;
+  lineage.graph = null;
+  lineage.selectedEdge = -1;
+  lineage.centered = false;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'lineage-overlay';
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML =
+    '<div class="modal" id="lineage-modal" style="width:1000px;max-width:96vw;height:90vh;padding:0;display:flex;flex-direction:column;overflow:hidden">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px 10px;border-bottom:1px solid #3c3c3c;flex-shrink:0">' +
+        '<h3 style="margin:0;font-size:14px">🕸️ Lineage — ' + esc(lh ? lh.displayName : lhid) + '</h3>' +
+        '<button class="btn-icon" id="lineage-close">✕</button>' +
+      '</div>' +
+      '<div id="lineage-legend" style="padding:8px 18px;font-size:11px;opacity:0.85;flex-shrink:0;border-bottom:1px solid #3c3c3c"></div>' +
+      '<div id="lineage-body" style="overflow:auto;flex:1;padding:0 0 8px"></div>' +
+    '</div>';
+  document.body.appendChild(overlay);
+
+  const close = () => { overlay.remove(); lineage.lhId = ''; post({ type: 'cancelLineage' }); };
+  overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+  document.getElementById('lineage-close').addEventListener('click', close);
+  document.getElementById('lineage-body').addEventListener('click', e => {
+    const edgeEl = /** @type {HTMLElement|null} */ (/** @type {HTMLElement} */ (e.target).closest('[data-edge]'));
+    lineage.selectedEdge = edgeEl ? Number(edgeEl.dataset.edge) : -1;
+    renderLineageModal();
+  });
+
+  renderLineageModal();
+  post({ type: 'loadLineage', lakehouseId: lhid, workspaceId: wsid });
+}
+
+/** Columns by longest path from a source, so data flows left to right.
+ *
+ *  Lakehouses can feed each other both ways (A has shortcuts into B and B into A),
+ *  and a layering cannot place a cycle left to right. A depth-first walk from the
+ *  sources finds the edge that closes each cycle; those "back" edges are left out
+ *  of the layering and drawn as arcs under the nodes instead. */
+function layoutLineage(/** @type {any} */ graph) {
+  const out = new Map(graph.nodes.map((/** @type {any} */ n) => [n.id, []]));
+  const hasIncoming = new Set();
+  graph.edges.forEach((/** @type {any} */ e, /** @type {number} */ i) => {
+    out.get(e.from).push(i);
+    hasIncoming.add(e.to);
+  });
+
+  // Start from sources so the edge flagged as "back" is the one closing the cycle
+  // against the flow (an upstream-most node first), not an arbitrary one.
+  const order = [
+    ...graph.nodes.filter((/** @type {any} */ n) => !hasIncoming.has(n.id)),
+    ...graph.nodes.filter((/** @type {any} */ n) => hasIncoming.has(n.id)),
+  ];
+  const back = new Set();
+  const state = new Map(); // 1 = on the current path, 2 = done
+  const visit = (/** @type {string} */ id) => {
+    state.set(id, 1);
+    for (const i of out.get(id)) {
+      const to = graph.edges[i].to;
+      if (state.get(to) === 1) back.add(i);
+      else if (!state.has(to)) visit(to);
+    }
+    state.set(id, 2);
+  };
+  for (const n of order) if (!state.has(n.id)) visit(n.id);
+
+  // Longest path over what is now a DAG (Kahn's order); null if a cycle remains.
+  const layer = (/** @type {Set<number>} */ skipped) => {
+    const level = new Map(graph.nodes.map((/** @type {any} */ n) => [n.id, 0]));
+    const indeg = new Map(graph.nodes.map((/** @type {any} */ n) => [n.id, 0]));
+    graph.edges.forEach((/** @type {any} */ e, /** @type {number} */ i) => { if (!skipped.has(i)) indeg.set(e.to, indeg.get(e.to) + 1); });
+    const queue = graph.nodes.filter((/** @type {any} */ n) => indeg.get(n.id) === 0).map((/** @type {any} */ n) => n.id);
+    let done = 0;
+    while (queue.length) {
+      const id = queue.shift();
+      done++;
+      for (const i of out.get(id)) {
+        if (skipped.has(i)) continue;
+        const to = graph.edges[i].to;
+        level.set(to, Math.max(level.get(to), level.get(id) + 1));
+        indeg.set(to, indeg.get(to) - 1);
+        if (indeg.get(to) === 0) queue.push(to);
+      }
+    }
+    return done === graph.nodes.length ? level : null;
+  };
+
+  // Two lakehouses with shortcuts into each other: arc the lighter direction, so
+  // the heavy one keeps its place in the flow. Kept only if the layering still works.
+  for (const i of [...back]) {
+    const e = graph.edges[i];
+    const j = graph.edges.findIndex((/** @type {any} */ r, /** @type {number} */ k) => r.from === e.to && r.to === e.from && !back.has(k));
+    if (j < 0 || e.shortcuts.length <= graph.edges[j].shortcuts.length) continue;
+    const swapped = new Set(back);
+    swapped.delete(i);
+    swapped.add(j);
+    if (layer(swapped)) { back.delete(i); back.add(j); }
+  }
+  const level = layer(back) ?? new Map(graph.nodes.map((/** @type {any} */ n) => [n.id, 0]));
+
+  // Dense columns: a sparse array here once turned the height into NaN.
+  const used = [...new Set(level.values())].sort((x, y) => x - y);
+  const columns = used.map(() => /** @type {any[]} */ ([]));
+  for (const n of graph.nodes) columns[used.indexOf(level.get(n.id))].push(n);
+  const rows = Math.max(1, ...columns.map(c => c.length));
+  const colHeight = rows * (LINEAGE_NODE.h + LINEAGE_NODE.gapY) - LINEAGE_NODE.gapY;
+
+  const pos = new Map();
+  const column = new Map();
+  columns.forEach((col, ci) => {
+    col.sort((a, b) => a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label));
+    const offset = (colHeight - (col.length * (LINEAGE_NODE.h + LINEAGE_NODE.gapY) - LINEAGE_NODE.gapY)) / 2;
+    col.forEach((n, ri) => {
+      column.set(n.id, ci);
+      pos.set(n.id, {
+        x: LINEAGE_NODE.pad + ci * (LINEAGE_NODE.w + LINEAGE_NODE.gapX),
+        y: LINEAGE_NODE.pad + offset + ri * (LINEAGE_NODE.h + LINEAGE_NODE.gapY),
+      });
+    });
+  });
+  return {
+    pos,
+    column,
+    back,
+    width: LINEAGE_NODE.pad * 2 + columns.length * (LINEAGE_NODE.w + LINEAGE_NODE.gapX) - LINEAGE_NODE.gapX,
+    height: LINEAGE_NODE.pad * 2 + colHeight,
+  };
+}
+
+function lineageEdgeLabel(/** @type {any} */ e) {
+  if (e.kind === 'mirror') return 'replicates';
+  const tables = e.shortcuts.filter((/** @type {any} */ s) => s.area === 'Tables').length;
+  if (tables > 0) return tables + ' table' + (tables === 1 ? '' : 's');
+  return e.shortcuts.length + ' shortcut' + (e.shortcuts.length === 1 ? '' : 's');
+}
+
+function renderLineageModal() {
+  const body = document.getElementById('lineage-body');
+  if (!body) return;
+  const graph = lineage.graph;
+
+  if (!graph) {
+    body.innerHTML = '<div style="padding:24px;text-align:center;font-size:12px;opacity:0.7">' +
+      'Reading shortcuts… ' + (lineage.scanned ? lineage.scanned + ' lakehouse' + (lineage.scanned === 1 ? '' : 's') + ' scanned' : '') + '</div>';
+    return;
+  }
+  if (graph.edges.length === 0) {
+    body.innerHTML = '<div style="padding:24px;text-align:center;font-size:12px;opacity:0.7">' +
+      'No shortcut or mirrored source found for this lakehouse.</div>' + lineageWarningsHtml(graph);
+    return;
+  }
+
+  const { pos, column, back, width, height } = layoutLineage(graph);
+  const N = LINEAGE_NODE;
+  // An edge skipping a column would run straight behind the nodes in between, so
+  // it is lifted into an arc above them; an edge against the flow (it closes a
+  // cycle) goes under the nodes. The viewBox gets room for both.
+  const ARC = 55;
+  const hasUpArcs = graph.edges.some((/** @type {any} */ e, /** @type {number} */ i) => !back.has(i) && column.get(e.to) - column.get(e.from) > 1);
+  const headroom = hasUpArcs ? ARC : 0;
+  const footroom = back.size > 0 ? ARC : 0;
+
+  const edgesSvg = graph.edges.map((/** @type {any} */ e, /** @type {number} */ i) => {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    let d, mx, my;
+    if (back.has(i)) {
+      const x1 = a.x + N.w / 2, y1 = a.y + N.h, x2 = b.x + N.w / 2, y2 = b.y + N.h;
+      mx = (x1 + x2) / 2;
+      my = (y1 + y2) / 2 + ARC * 0.75;
+      d = 'M' + x1 + ',' + y1 + ' C' + x1 + ',' + (y1 + ARC) + ' ' + x2 + ',' + (y2 + ARC) + ' ' + x2 + ',' + y2;
+    } else {
+      const x1 = a.x + N.w, y1 = a.y + N.h / 2, x2 = b.x, y2 = b.y + N.h / 2;
+      const lift = column.get(e.to) - column.get(e.from) > 1 ? ARC : 0;
+      mx = (x1 + x2) / 2;
+      my = (y1 + y2) / 2 - lift * 0.75; // cubic midpoint, with both controls lifted
+      d = 'M' + x1 + ',' + y1 + ' C' + mx + ',' + (y1 - lift) + ' ' + mx + ',' + (y2 - lift) + ' ' + x2 + ',' + y2;
+    }
+    const sel = i === lineage.selectedEdge;
+    const label = lineageEdgeLabel(e);
+    return '<g data-edge="' + i + '" style="cursor:pointer">' +
+      '<path d="' + d + '" fill="none" stroke="' + (sel ? '#4d9ce6' : '#8a8a8a') + '" stroke-width="' + (sel ? 2.5 : 1.5) +
+        '"' + (e.kind === 'mirror' ? ' stroke-dasharray="5 3"' : '') + ' marker-end="url(#lineage-arrow)"/>' +
+      '<path d="' + d + '" fill="none" stroke="transparent" stroke-width="14"/>' +
+      '<rect x="' + (mx - 36) + '" y="' + (my - 9) + '" width="72" height="18" rx="9" fill="#1e1e1e" stroke="#3c3c3c"/>' +
+      '<text x="' + mx + '" y="' + (my + 4) + '" text-anchor="middle" font-size="10" fill="currentColor">' + esc(label) + '</text>' +
+    '</g>';
+  }).join('');
+
+  const nodesSvg = graph.nodes.map((/** @type {any} */ n) => {
+    const p = pos.get(n.id);
+    const color = LINEAGE_COLORS[n.kind] ?? '#8a8a8a';
+    const inaccessible = n.status === 'inaccessible';
+    const sub = n.detail || n.workspaceName || LINEAGE_KIND_LABEL[n.kind];
+    const isFocus = n.kind === 'lakehouse' && n.itemId === lineage.lhId;
+    return '<g><title>' + esc(LINEAGE_KIND_LABEL[n.kind] + ': ' + n.label + (n.workspaceName ? ' (' + n.workspaceName + ')' : '') +
+        (inaccessible ? ' — you have no access to this item' : '')) + '</title>' +
+      '<rect x="' + p.x + '" y="' + p.y + '" width="' + N.w + '" height="' + N.h + '" rx="6" fill="' + color + '22" stroke="' + color +
+        '" stroke-width="' + (isFocus ? 3 : 1.5) + '"' + (inaccessible ? ' stroke-dasharray="4 3"' : '') + '/>' +
+      '<text x="' + (p.x + 10) + '" y="' + (p.y + 19) + '" font-size="12" font-weight="600" fill="currentColor">' + esc(truncate(n.label, 26)) + '</text>' +
+      '<text x="' + (p.x + 10) + '" y="' + (p.y + 35) + '" font-size="10" fill="currentColor" opacity="0.65">' + esc(truncate(sub, 32)) + '</text>' +
+    '</g>';
+  }).join('');
+
+  const legend = Object.keys(LINEAGE_COLORS).filter(k => graph.nodes.some((/** @type {any} */ n) => n.kind === k)).map(k =>
+    '<span style="display:inline-flex;align-items:center;gap:4px;margin-right:14px"><span style="width:10px;height:10px;border-radius:2px;background:' +
+      LINEAGE_COLORS[k] + '"></span>' + LINEAGE_KIND_LABEL[k] + '</span>').join('');
+
+  // Re-rendering on every link click would snap the view back to the top-left.
+  const keepLeft = body.scrollLeft, keepTop = body.scrollTop;
+  // Kept outside the scrolling body so it stays visible on a tall graph.
+  document.getElementById('lineage-legend').innerHTML = legend +
+    '<span style="opacity:0.7">Data flows left → right · downstream covers the lakehouses listed in this panel · click a link for details</span>';
+  body.innerHTML =
+    '<div style="padding:6px 0"><svg width="' + width + '" height="' + (height + headroom + footroom) + '" viewBox="0 ' + (-headroom) + ' ' + width + ' ' + (height + headroom + footroom) + '" style="display:block;margin:0 auto">' +
+      '<defs><marker id="lineage-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">' +
+      '<path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker></defs>' + edgesSvg + nodesSvg + '</svg></div>' +
+    lineageEdgeDetailHtml(graph) + lineageWarningsHtml(graph);
+
+  if (lineage.centered) {
+    body.scrollLeft = keepLeft;
+    body.scrollTop = keepTop;
+  } else {
+    // First view: centre on the lakehouse that was asked about — in a big graph
+    // the top-left corner is usually some unrelated external store.
+    lineage.centered = true;
+    const focus = graph.nodes.find((/** @type {any} */ n) => n.kind === 'lakehouse' && n.itemId === lineage.lhId);
+    const p = focus && pos.get(focus.id);
+    if (p) {
+      body.scrollLeft = p.x + N.w / 2 - body.clientWidth / 2;
+      body.scrollTop = p.y + headroom + N.h / 2 - body.clientHeight / 2 + 40;
+    }
+  }
+}
+
+function lineageEdgeDetailHtml(/** @type {any} */ graph) {
+  const e = graph.edges[lineage.selectedEdge];
+  if (!e) return '';
+  const byId = (/** @type {string} */ id) => graph.nodes.find((/** @type {any} */ n) => n.id === id);
+  const shown = e.shortcuts.slice(0, 200);
+  const rows = shown.map((/** @type {any} */ s) =>
+    '<tr><td style="padding:2px 10px 2px 0">' + esc((s.path ? s.path + '/' : '') + s.name) + '</td>' +
+    '<td style="padding:2px 0;opacity:0.7">' + (s.targetPath ? '← ' + esc(s.targetPath) : '') + '</td></tr>').join('');
+  return '<div style="padding:8px 18px;border-top:1px solid #3c3c3c;font-size:12px">' +
+    '<div style="font-weight:600;margin-bottom:6px">' + esc(byId(e.from).label) + ' → ' + esc(byId(e.to).label) + '</div>' +
+    (rows ? '<table style="border-collapse:collapse;font-size:11px">' + rows + '</table>' : '<span style="opacity:0.7">Mirrored database replication</span>') +
+    (e.shortcuts.length > shown.length ? '<div style="opacity:0.7;margin-top:4px">… and ' + (e.shortcuts.length - shown.length) + ' more</div>' : '') +
+  '</div>';
+}
+
+function lineageWarningsHtml(/** @type {any} */ graph) {
+  if (!graph.warnings.length) return '';
+  return '<div style="padding:8px 18px;border-top:1px solid #3c3c3c;font-size:11px;color:#d19a66">' +
+    graph.warnings.slice(0, 10).map((/** @type {string} */ w) => '⚠ ' + esc(w)).join('<br>') +
+    (graph.warnings.length > 10 ? '<br>… and ' + (graph.warnings.length - 10) + ' more' : '') + '</div>';
+}
 
 // ── Overview modal ────────────────────────────────────────────────────────────
 function scheduleOverviewRender() {

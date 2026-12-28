@@ -125,6 +125,85 @@ export interface LakehouseTable {
   maintenanceStatus?: string;
 }
 
+// ─── Lineage models ──────────────────────────────────────────────────────────
+
+/** Where a shortcut points. OneLake targets are other Fabric items and can be
+ *  followed; everything else (ADLS, S3, GCS, Dataverse…) is a dead end. */
+export type ShortcutTarget =
+  | { kind: 'oneLake'; workspaceId: string; itemId: string; path: string }
+  | { kind: 'external'; type: string; location: string };
+
+export interface LakehouseShortcut {
+  name: string;
+  /** Parent folder of the shortcut inside its lakehouse ('Tables', 'Tables/dbo', 'Files/x'…). */
+  path: string;
+  target: ShortcutTarget;
+}
+
+/** What `Get Item` tells us about a shortcut target. */
+export interface FabricItemInfo {
+  id: string;
+  workspaceId: string;
+  type: string; // 'Lakehouse', 'MirroredDatabase', 'Warehouse'…
+  displayName: string;
+}
+
+/** Where a mirrored database reads from, taken from its definition. */
+export interface MirrorSource {
+  type: string; // 'AzureSqlDatabase', 'Snowflake', 'CosmosDb'…
+  database?: string;
+}
+
+export type LineageNodeKind =
+  | 'lakehouse'
+  | 'mirror'
+  | 'item' // any other OneLake item (warehouse, KQL database…)
+  | 'external' // ADLS / S3 / GCS… location behind a shortcut
+  | 'source'; // system a mirrored database replicates from
+
+export interface LineageNode {
+  /** `${workspaceId}/${itemId}` for items; `ext:` / `src:` prefixed otherwise. */
+  id: string;
+  kind: LineageNodeKind;
+  label: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  itemId?: string;
+  itemType?: string;
+  /** Shown under the label: location of an external target, type of a mirror source. */
+  detail?: string;
+  /** 'inaccessible': the target item exists in a shortcut but the signed-in user
+   *  cannot read it (403/404), so its name and type are unknown. */
+  status: 'ok' | 'inaccessible';
+}
+
+export interface LineageShortcutRef {
+  /** Table (or folder) name inside the downstream lakehouse. */
+  name: string;
+  /** Parent folder inside the downstream lakehouse. */
+  path: string;
+  area: 'Tables' | 'Files' | 'Other';
+  /** Path inside the upstream item, when it is a OneLake target. */
+  targetPath?: string;
+}
+
+/** Edges go upstream → downstream, i.e. in the direction the data flows.
+ *  Shortcuts between the same two nodes are folded into one edge: a lakehouse
+ *  with 80 shortcut tables into one mirror is a single arrow, not 80. */
+export interface LineageEdge {
+  from: string;
+  to: string;
+  kind: 'shortcut' | 'mirror';
+  shortcuts: LineageShortcutRef[];
+}
+
+export interface LineageGraph {
+  nodes: LineageNode[];
+  edges: LineageEdge[];
+  /** Non-fatal problems met while building (lakehouse unreadable, source unknown…). */
+  warnings: string[];
+}
+
 export interface LakehouseState {
   tenants: Tenant[];
   currentTenantId: string;
@@ -182,7 +261,9 @@ export type LakehouseToExtMsg =
       vacuum: boolean;
       vacuumRetention?: string;
     }
-  | { type: 'cancelBulkMaintenance'; lakehouseId: string };
+  | { type: 'cancelBulkMaintenance'; lakehouseId: string }
+  | { type: 'loadLineage'; lakehouseId: string; workspaceId: string }
+  | { type: 'cancelLineage' };
 
 /** Live state of a bulk maintenance run, pushed to the Overview. */
 export interface BulkMaintenanceProgress {
@@ -219,6 +300,8 @@ export type ExtToLakehouseMsg =
       cancelled?: boolean;
     }
   | { type: 'bulkMaintenanceProgress'; progress: BulkMaintenanceProgress }
+  | { type: 'lineageProgress'; lakehouseId: string; scanned: number }
+  | { type: 'lineageReady'; lakehouseId: string; graph: LineageGraph }
   /** One table's maintenance status changed (started, progressed, ended). */
   | {
       type: 'maintenanceStatus';
