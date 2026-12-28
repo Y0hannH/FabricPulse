@@ -2,7 +2,7 @@
 
 All notable changes to the **FabricPulse** extension will be documented in this file.
 
-## [Unreleased]
+## [1.13.0] - 2026-12-28
 
 ### Added
 - **Lakehouse lineage**: a new 🕸️ button on each lakehouse draws where its data comes from and where it goes, following OneLake shortcuts and mirrored databases, out to external storage (ADLS, S3, GCS…). Click a link to list the shortcuts behind it. Downstream consumers are those among the lakehouses listed in the panel
