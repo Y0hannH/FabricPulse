@@ -412,6 +412,7 @@ export class DashboardPanel {
 
           const favBatchSize = cfg.get<number>('batchSize', 5);
           for (let i = 0; i < staleFavorites.length; i += favBatchSize) {
+            if (!isCurrent()) return;
             const batch = staleFavorites.slice(i, i + favBatchSize);
             await Promise.all(
               batch.map(async (fav) => {
@@ -431,7 +432,7 @@ export class DashboardPanel {
                         fav.pipelineId,
                         fav.itemType as ItemType | undefined,
                       );
-                      if (run) {
+                      if (run && isCurrent()) {
                         this.storage.upsertRunsBatch([
                           {
                             tenantId: this.currentTenantId,
@@ -484,6 +485,7 @@ export class DashboardPanel {
             );
           }
 
+          if (!isCurrent()) return;
           this.isFromCache = false;
           this.lastRefreshed = new Date().toISOString();
           await this.alertService.checkAlerts(this.pipelines);
@@ -494,6 +496,7 @@ export class DashboardPanel {
 
       // ── Workspace selected (or cache empty on first launch) ───────────────
       const rawWorkspaces = await this.fabricApi.getWorkspaces(this.currentTenantId);
+      if (!isCurrent()) return;
       const allWorkspaces = rawWorkspaces.filter((ws) => !isBlacklisted(ws));
       if (allWorkspaces.length < rawWorkspaces.length) {
         console.log(
@@ -525,6 +528,7 @@ export class DashboardPanel {
       for (let wsIdx = 0; wsIdx < filteredWorkspaces.length; wsIdx++) {
         if (wsIdx > 0) await new Promise((r) => setTimeout(r, 500));
         const ws = filteredWorkspaces[wsIdx];
+        if (!isCurrent()) return;
 
         // Sequential list calls: pipelines first warms up the auth token,
         // then the remaining types reuse the cached token — avoids parallel auth popups.
@@ -614,6 +618,7 @@ export class DashboardPanel {
         }
       }
 
+      if (!isCurrent()) return;
       // Show all items from cache immediately so the UI is populated
       this.pipelines = allMeta.map((m) => m.pipeline);
       this.isFromCache = true;
@@ -644,6 +649,7 @@ export class DashboardPanel {
           this.postState();
         }
 
+        if (!isCurrent()) return;
         const batch = staleMeta.slice(i, i + batchSize);
         await Promise.all(
           batch.map(async ({ pipeline, ws }) => {
@@ -655,7 +661,7 @@ export class DashboardPanel {
               (async () => {
                 try {
                   run = await this.fetchLastRun(ws.id, pipeline.id, pipeline.itemType);
-                  if (run) {
+                  if (run && isCurrent()) {
                     this.storage.upsertRunsBatch([
                       {
                         tenantId: this.currentTenantId,
@@ -700,6 +706,7 @@ export class DashboardPanel {
         this.postState();
       }
 
+      if (!isCurrent()) return;
       this.batchProgress = undefined;
       this.isFromCache = false;
       this.lastRefreshed = new Date().toISOString();
@@ -720,12 +727,34 @@ export class DashboardPanel {
     }
   }
 
-  public reloadTenants(): void {
+  /** Returns true when the tenant on screen was removed and another one (or none)
+   *  took its place: the caller then has to refresh. */
+  public reloadTenants(): boolean {
     this.tenants = this.context.globalState.get<Tenant[]>('fabricPulse.tenants', []);
-    if (this.tenants.length > 0 && !this.currentTenantId) {
-      this.currentTenantId = this.tenants[0].id;
+    const removed =
+      !!this.currentTenantId && !this.tenants.some((t) => t.id === this.currentTenantId);
+    if (removed || !this.currentTenantId) {
+      this.showTenant(this.tenants[0]?.id ?? '');
     }
     this.postState();
+    return removed;
+  }
+
+  /** Drops everything belonging to the tenant on screen, a refresh in flight
+   *  included, so none of it gets written under the next one. */
+  private showTenant(tenantId: string): void {
+    this.refreshSeq++;
+    this.isLoading = false;
+    this.batchProgress = undefined;
+    this.currentTenantId = tenantId;
+    this.authState = undefined; // auth state is per-tenant
+    this.workspaces = [];
+    this.pipelines = [];
+    this.selectedWorkspaceId = '';
+    this.runsFetchedAt.clear();
+    this.schedulesById.clear();
+    this.scheduleFetchedAt.clear();
+    this.watchedRuns.clear();
   }
 
   // ─── Message handling ────────────────────────────────────────────────────────
@@ -825,14 +854,7 @@ export class DashboardPanel {
         break;
 
       case 'selectTenant':
-        this.currentTenantId = msg.tenantId;
-        this.authState = undefined; // auth state is per-tenant
-        this.workspaces = [];
-        this.pipelines = [];
-        this.selectedWorkspaceId = '';
-        this.runsFetchedAt.clear();
-        this.schedulesById.clear();
-        this.scheduleFetchedAt.clear();
+        this.showTenant(msg.tenantId);
         await this.refresh();
         break;
 

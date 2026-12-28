@@ -86,6 +86,10 @@ export class LakehousePanel {
   /** Id of the latest lineage load; an older one still running sees the id has
    *  moved on and stops. */
   private lineageRun = 0;
+  /** Incremented per refresh and per tenant change; an older refresh stops writing. */
+  private refreshSeq = 0;
+  /** lakehouseId → tenant of the bulk run in progress on it. */
+  private bulkTenants = new Map<string, string>();
 
   // ─── Factory ────────────────────────────────────────────────────────────────
 
@@ -163,6 +167,8 @@ export class LakehousePanel {
     }
 
     this.isLoading = true;
+    const seq = ++this.refreshSeq;
+    const isCurrent = () => seq === this.refreshSeq;
     this.postState();
 
     const cfg = vscode.workspace.getConfiguration('fabricPulse');
@@ -173,6 +179,7 @@ export class LakehousePanel {
     try {
       // Fetch workspaces
       const rawWorkspaces = await this.fabricApi.getWorkspaces(this.currentTenantId);
+      if (!isCurrent()) return;
       this.workspaces = rawWorkspaces
         .filter((ws) => !isBlacklisted(ws))
         .map((ws) => ({
@@ -191,6 +198,7 @@ export class LakehousePanel {
       for (let i = 0; i < filteredWorkspaces.length; i++) {
         if (i > 0) await new Promise((r) => setTimeout(r, 500));
         const ws = filteredWorkspaces[i];
+        if (!isCurrent()) return;
         try {
           const lhs = await this.fabricApi.getLakehouses(this.currentTenantId, ws.id);
           for (const lh of lhs) {
@@ -206,6 +214,7 @@ export class LakehousePanel {
         }
       }
 
+      if (!isCurrent()) return;
       this.lakehouses = allLakehouses;
 
       // Apply cached table counts
@@ -236,20 +245,46 @@ export class LakehousePanel {
         }
       }
     } catch (err: unknown) {
+      if (!isCurrent()) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.post({ type: 'toast', message: msg, level: 'error' });
     } finally {
-      this.isLoading = false;
-      this.postState();
+      if (isCurrent()) {
+        this.isLoading = false;
+        this.postState();
+      }
     }
   }
 
-  public reloadTenants(): void {
+  /** Returns true when the tenant on screen was removed and another one (or none)
+   *  took its place: the caller then has to refresh. */
+  public reloadTenants(): boolean {
     this.tenants = this.context.globalState.get<Tenant[]>('fabricPulse.tenants', []);
-    if (this.tenants.length > 0 && !this.currentTenantId) {
-      this.currentTenantId = this.tenants[0].id;
+    const removed =
+      !!this.currentTenantId && !this.tenants.some((t) => t.id === this.currentTenantId);
+    if (removed || !this.currentTenantId) {
+      this.showTenant(this.tenants[0]?.id ?? '');
     }
     this.postState();
+    return removed;
+  }
+
+  /** Drops everything belonging to the tenant on screen, loads in flight included. */
+  private showTenant(tenantId: string): void {
+    this.refreshSeq++;
+    this.lineageRun++;
+    this.overviewBatchCancelled = true;
+    this.isLoading = false;
+    this.currentTenantId = tenantId;
+    this.workspaces = [];
+    this.lakehouses = [];
+    this.selectedWorkspaceId = '';
+    this.expandedLakehouseId = '';
+    this.tables = [];
+  }
+
+  public isMaintaining(tenantId: string): boolean {
+    return [...this.bulkTenants.values()].includes(tenantId);
   }
 
   // ─── Message handling ────────────────────────────────────────────────────────
@@ -336,12 +371,7 @@ export class LakehousePanel {
         break;
 
       case 'selectTenant':
-        this.currentTenantId = msg.tenantId;
-        this.workspaces = [];
-        this.lakehouses = [];
-        this.selectedWorkspaceId = '';
-        this.expandedLakehouseId = '';
-        this.tables = [];
+        this.showTenant(msg.tenantId);
         await this.refresh();
         break;
 
@@ -806,6 +836,7 @@ export class LakehousePanel {
     let interrupted = 0;
 
     this.bulkRuns.set(msg.lakehouseId, run);
+    this.bulkTenants.set(msg.lakehouseId, tenantId);
     this.postBulkProgress(run);
 
     const worker = async (): Promise<void> => {
@@ -858,6 +889,7 @@ export class LakehousePanel {
     } finally {
       run.finished = true;
       this.bulkRuns.delete(msg.lakehouseId);
+      this.bulkTenants.delete(msg.lakehouseId);
       this.postBulkProgress(run);
 
       const parts = [`${run.completed} completed`];

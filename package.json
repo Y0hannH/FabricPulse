@@ -60,7 +60,7 @@
     "viewsWelcome": [
       {
         "view": "fabricpulse.launchView",
-        "contents": "⚡ Monitor your Microsoft Fabric data pipelines in real time.\n\n[$(pulse) Open Dashboard](command:fabricPulse.openDashboard)\n\n[$(calendar) Open Calendar](command:fabricPulse.openCalendar)\n\n[$(database) Open Lakehouses](command:fabricPulse.openLakehouses)\n\n[$(add) Add Tenant](command:fabricPulse.addTenant)\n\n[$(trash) Clear History](command:fabricPulse.clearHistory)\n\n[$(book) Open Documentation](command:fabricPulse.openDocumentation)"
+        "contents": "⚡ Monitor your Microsoft Fabric data pipelines in real time.\n\n[$(pulse) Open Dashboard](command:fabricPulse.openDashboard)\n\n[$(calendar) Open Calendar](command:fabricPulse.openCalendar)\n\n[$(database) Open Lakehouses](command:fabricPulse.openLakehouses)\n\n[$(add) Add Tenant](command:fabricPulse.addTenant)\n\n[$(remove) Remove Tenant](command:fabricPulse.removeTenant)\n\n[$(trash) Clear History](command:fabricPulse.clearHistory)\n\n[$(book) Open Documentation](command:fabricPulse.openDocumentation)"
       },
       {
         "view": "fabricpulse.notificationsView",
@@ -91,6 +91,10 @@
       {
         "command": "fabricPulse.addTenant",
         "title": "FabricPulse: Add Tenant"
+      },
+      {
+        "command": "fabricPulse.removeTenant",
+        "title": "FabricPulse: Remove Tenant"
       },
       {
         "command": "fabricPulse.exportHistory",
@@ -132,6 +136,9 @@
         },
         {
           "command": "fabricPulse.addTenant"
+        },
+        {
+          "command": "fabricPulse.removeTenant"
         },
         {
           "command": "fabricPulse.exportHistory"

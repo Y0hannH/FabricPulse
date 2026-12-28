@@ -97,6 +97,7 @@ npm run compile
 | `fabricPulse.openLakehouses` | Open the Lakehouse panel |
 | `fabricPulse.openDocumentation` | Open the built-in documentation page |
 | `fabricPulse.addTenant` | Add an Azure tenant |
+| `fabricPulse.removeTenant` | Remove a saved tenant (its history and favorites are kept) |
 | `fabricPulse.exportHistory` | Export CSV history for the selected pipeline |
 | `fabricPulse.clearHistory` | Clear local history |
 
