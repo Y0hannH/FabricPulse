@@ -115,9 +115,16 @@ function parseShortcutTarget(
 
   const detail = Object.entries(target).find(
     ([key, value]) => key !== 'type' && value && typeof value === 'object',
-  )?.[1] as { location?: string; subpath?: string; environmentDomain?: string } | undefined;
-  const location = detail?.location ?? detail?.environmentDomain ?? '';
-  return { kind: 'external', type: target.type, location: location + (detail?.subpath ?? '') };
+  )?.[1] as
+    | { location?: string; bucket?: string; subpath?: string; environmentDomain?: string }
+    | undefined;
+  // `subpath` comes with or without a leading slash, and S3-compatible stores name
+  // the bucket apart from the endpoint.
+  const location = [detail?.location ?? detail?.environmentDomain, detail?.bucket, detail?.subpath]
+    .filter(Boolean)
+    .map((part) => part!.replace(/^\/+|\/+$/g, ''))
+    .join('/');
+  return { kind: 'external', type: target.type, location };
 }
 
 // ─── Response interfaces ─────────────────────────────────────────────────────
@@ -1154,7 +1161,8 @@ export class FabricApiService {
     const shortcuts: LakehouseShortcut[] = [];
     for (const s of raw) {
       const target = parseShortcutTarget(s.target);
-      if (target) shortcuts.push({ name: s.name, path: s.path ?? '', target });
+      const path = (s.path ?? '').replace(/^\/+/, '');
+      if (target) shortcuts.push({ name: s.name, path, target });
     }
     return shortcuts;
   }

@@ -5,6 +5,7 @@ All notable changes to the **FabricPulse** extension will be documented in this 
 ## [Unreleased]
 
 ### Added
+- **Lakehouse lineage**: a new 🕸️ button on each lakehouse draws where its data comes from and where it goes, following OneLake shortcuts and mirrored databases, out to external storage (ADLS, S3, GCS…). Click a link to list the shortcuts behind it. Downstream consumers are those among the lakehouses listed in the panel
 - **History — open a run in Fabric**: each row of the run table has a 🔗 button. For data pipelines it opens that exact run in the Fabric monitoring view; for notebooks, copy jobs, dbt jobs and semantic models, which have no known per-run link, it opens the item's page
 
 ### Fixed

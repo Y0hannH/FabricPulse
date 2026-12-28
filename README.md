@@ -37,6 +37,7 @@ You choose which pipelines matter. FabricPulse watches them, stores their histor
 | 📦 | **Copy Jobs** | Monitor Fabric Copy Job runs, next scheduled run, trigger on demand, and view full history |
 | 🧪 | **dbt Jobs** *(preview)* | Monitor Fabric dbt Job runs and next scheduled run (read-only — dbt jobs in preview can't be triggered via the Fabric API) |
 | 🗄️ | **Lakehouses** | Browse lakehouses, inspect Delta tables, compute table size, refresh sizes on demand, and run Optimize/Vacuum maintenance — in bulk with a concurrency limit and live progress, filterable by maintenance status |
+| 🕸️ | **Lakehouse lineage** | Upstream and downstream graph of a lakehouse through OneLake shortcuts and mirrored databases, out to external storage |
 | 🔢 | **Total Executions** | Total run count displayed per pipeline to gauge execution frequency |
 | 🚀 | **Smart Loading** | Priority loading for favorites, configurable batching, instant cache on startup |
 | 🚫 | **Workspace Blacklist** | Exclude workspaces from polling (by ID or name) to reduce noise |

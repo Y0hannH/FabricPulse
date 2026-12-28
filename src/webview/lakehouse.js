@@ -808,7 +808,7 @@ function openLineageModal(/** @type {string} */ lhid, /** @type {string} */ wsid
     '<div class="modal" id="lineage-modal" style="width:1000px;max-width:96vw;height:90vh;padding:0;display:flex;flex-direction:column;overflow:hidden">' +
       '<div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px 10px;border-bottom:1px solid #3c3c3c;flex-shrink:0">' +
         '<h3 style="margin:0;font-size:14px">🕸️ Lineage — ' + esc(lh ? lh.displayName : lhid) + '</h3>' +
-        '<button class="btn-icon" id="lineage-close">✕</button>' +
+        '<button class="btn-icon" id="lineage-close" style="position:static">✕</button>' +
       '</div>' +
       '<div id="lineage-legend" style="padding:8px 18px;font-size:11px;opacity:0.85;flex-shrink:0;border-bottom:1px solid #3c3c3c"></div>' +
       '<div id="lineage-body" style="overflow:auto;flex:1;padding:0 0 8px"></div>' +
