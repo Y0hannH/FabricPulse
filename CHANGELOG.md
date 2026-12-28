@@ -2,6 +2,14 @@
 
 All notable changes to the **FabricPulse** extension will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **History — open a run in Fabric**: each row of the run table has a 🔗 button. For data pipelines it opens that exact run in the Fabric monitoring view; for notebooks, copy jobs, dbt jobs and semantic models, which have no known per-run link, it opens the item's page
+
+### Fixed
+- **Runs triggered from the dashboard stayed on their first status**: a run started with *Run* is now followed until it ends
+
 ## [1.12.3] - 2026-11-04
 
 ### Fixed

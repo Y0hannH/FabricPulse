@@ -84,6 +84,18 @@ export function fabricItemUrl(workspaceId: string, itemId: string, itemType?: It
   }
 }
 
+/** Deep link to one run of an item. Only data pipelines have a known per-run URL; the other
+ *  types open the item's own page. Callers pass UUIDs they have already validated. */
+export function fabricRunUrl(
+  workspaceId: string,
+  itemId: string,
+  runId: string,
+  itemType?: ItemType,
+): string {
+  if ((itemType ?? 'pipeline') !== 'pipeline') return fabricItemUrl(workspaceId, itemId, itemType);
+  return `https://app.fabric.microsoft.com/workloads/data-pipeline/monitoring/workspaces/${workspaceId}/pipelines/${itemId}/${runId}?experience=power-bi`;
+}
+
 /** Every monitorable item of a workspace. A type whose listing fails (no access,
  *  feature off for the tenant) is skipped rather than failing the workspace. */
 export async function listWorkspaceItems(

@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import type { ExtToHistoryMsg, HistoryData, HistoryToExtMsg, Pipeline } from '../models/types';
+import { fabricItemUrl, fabricRunUrl } from '../services/itemDispatch';
 import type { NotificationLog } from '../services/notificationLog';
 import type { StorageService } from '../services/storageService';
 
@@ -13,6 +14,8 @@ function getNonce(): string {
 }
 
 type Period = '7d' | '30d' | '90d' | 'all';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class HistoryPanel {
   private static readonly panels = new Map<string, HistoryPanel>();
@@ -164,6 +167,18 @@ export class HistoryPanel {
         });
         this.sendData();
         break;
+
+      case 'openRun': {
+        // The item comes from the panel, never from the webview. A run without a
+        // GUID (some semantic model refreshes) still opens the item's page.
+        const { workspaceId, id, itemType } = this.pipeline;
+        if (typeof msg.runId !== 'string' || !UUID_RE.test(workspaceId) || !UUID_RE.test(id)) break;
+        const url = UUID_RE.test(msg.runId)
+          ? fabricRunUrl(workspaceId, id, msg.runId, itemType)
+          : fabricItemUrl(workspaceId, id, itemType);
+        await vscode.env.openExternal(vscode.Uri.parse(url));
+        break;
+      }
 
       case 'exportCsv': {
         const since = this.getSince();
